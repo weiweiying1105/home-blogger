@@ -41,6 +41,10 @@ export default function TopicsPage() {
 
   async function load() {
     const r = await fetch("/api/topics");
+    if (!r.ok) {
+      setItems([]);
+      return;
+    }
     setItems(await r.json());
   }
   useEffect(() => { load(); }, []);
