@@ -134,3 +134,21 @@ model Note {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
+
+// 选题库（两周排期 schedule + 收藏向选题 topic）
+model Topic {
+  id        String   @id @default(cuid())
+  sourceId  String?  @unique // 种子原始标识 s01.. / t11..，幂等导入用
+  type      String   @default("topic") // schedule=两周排期, topic=选题标题库
+  status    String   @default("todo") // todo 待写 / writing 撰写中 / done 已发
+  direction String   @default("") // 内容方向（选题筛选维度）
+  title     String
+  body      String   @default("") // 排期要点 points；选题理由 why
+  tags      String   @default("") // 逗号分隔话题标签
+  date      String   @default("") // 排期专属：MM-DD
+  weekday   String   @default("") // 排期专属：周几
+  slot      String   @default("") // 排期专属：建议时段
+  form      String   @default("") // 排期专属：图文 / 视频
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
