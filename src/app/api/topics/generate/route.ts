@@ -77,10 +77,10 @@ function parseDrafts(raw: string): Draft[] {
   if (Array.isArray(arr)) return arr as Draft[];
 
   const out: Draft[] = [];
-  for (const line of cleaned.split("\n")) {
-    const m = line.match(/\{[\s\S]*\}/);
-    if (!m) continue;
-    const o = safeJson<Draft>(m[0]);
+  // 有些模型会一条对象跨多行打印，这里按 {} 块抓，不按行切
+  const blocks = cleaned.match(/\{[^{}]*\}/g) ?? [];
+  for (const b of blocks) {
+    const o = safeJson<Draft>(b);
     if (o && (o.t || o.title)) out.push(o);
   }
   return out;
