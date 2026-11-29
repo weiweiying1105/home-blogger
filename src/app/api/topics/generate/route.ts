@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
-import { chat, extractJson, llmLabel, llmReady } from "@/lib/llm";
+import { chat, llmLabel, llmReady } from "@/lib/llm";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -60,19 +60,28 @@ b 一句话拍法<=14字。
 写到第 ${count} 行才停，不要解释。`;
 }
 
+/** 小模型常留尾逗号，先清掉再解析 */
+function safeJson<T>(text: string): T | null {
+  const cleaned = text.replace(/,\s*([}\]])/g, "$1");
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    return null;
+  }
+}
+
 /** 模型可能给数组，也可能一行一条，两种都收 */
 function parseDrafts(raw: string): Draft[] {
-  const arr = extractJson<unknown>(raw);
+  const cleaned = raw.replace(/```json|```/gi, "");
+  const arr = safeJson<unknown>(cleaned.match(/\[[\s\S]*\]/)?.[0] ?? "");
   if (Array.isArray(arr)) return arr as Draft[];
 
   const out: Draft[] = [];
-  for (const line of raw.split("\n")) {
+  for (const line of cleaned.split("\n")) {
     const m = line.match(/\{[\s\S]*\}/);
     if (!m) continue;
-    try {
-      const o = JSON.parse(m[0]) as Draft;
-      if (o && (o.t || o.title)) out.push(o);
-    } catch {}
+    const o = safeJson<Draft>(m[0]);
+    if (o && (o.t || o.title)) out.push(o);
   }
   return out;
 }
