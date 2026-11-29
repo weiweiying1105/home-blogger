@@ -41,23 +41,24 @@ function scorePost(p: RawPost) {
   return { likes, followers, ratio, small, hit };
 }
 
-function buildPrompt(posts: RawPost[], count: number, direction: string, week: string) {
+function buildPrompt(posts: RawPost[], count: number, direction: string, week: string, avoid: string[] = []) {
   const rows = posts.map((p) => {
     const s = scorePost(p);
     return `《${(p.title || "").slice(0, 18)}》粉${s.followers} 赞${s.likes}${s.hit ? " 爆" : ""}`;
   });
 
+  const avoidLine = avoid.length ? `\n下面这些已经写过了，不要再写：${avoid.slice(0, 10).join("、")}` : "";
+
   return `小红书家居博主：上海独居出租屋，低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程。${week}
 同赛道小号爆款样本：
 ${rows.join("\n")}
 
-照这些结构写 ${count} 条新选题，物件场景全换新，不许照抄样本，不要每条都是旧物改造。
+照这些结构写 ${count} 条新选题，物件场景全换新，不许照抄样本，不要每条都是旧物改造。${avoidLine}
 标题<=18字，带具体物件或具体的一天；禁教程体、禁"抄作业"、禁租金；语气像发朋友圈。
 d 只能取：求助互动、局部特写、日记体、全屋、旧物改造、四季节点、低成本、情绪${direction ? `；本次优先 ${direction}` : ""}。
 b 一句话拍法<=14字。
-输出 ${count} 行，每行一个 JSON 对象（下面只是格式）：
-{"t":"阳台旧台灯换了个罩","d":"局部特写","b":"只拍灯罩下的光"}
-写到第 ${count} 行才停，不要解释。`;
+输出 ${count} 个 JSON 对象，写完 ${count} 个才停，不要解释。格式：
+{"t":"阳台旧台灯换了个罩","d":"局部特写","b":"只拍灯罩下的光"}`;
 }
 
 /** 小模型常留尾逗号，先清掉再解析 */
@@ -123,37 +124,49 @@ export async function POST(req: Request) {
 
     const week = `采集 ${new Date().toISOString().slice(0, 10)}，共 ${posts.length} 条，其中 5000 粉以下 ${ranked.filter((r) => r.s.small).length} 条、爆款 ${ranked.filter((r) => r.s.hit).length} 条。`;
 
-    const raw = await chat(
-      [
-        { role: "system", content: "只输出 JSON 行，不要解释。" },
-        { role: "user", content: buildPrompt(ranked.map((r) => r.p), count, direction, week) },
-      ],
-      { temperature: 0.85, maxTokens: 520 }
-    );
-
-    const parsed = parseDrafts(raw);
-    if (parsed.length === 0) {
-      return NextResponse.json({ error: "模型输出解析失败，重试一次通常就好", raw: raw.slice(0, 500) }, { status: 502 });
-    }
-
+    // 小模型经常只写一两条就停，这里在 20s 预算内多轮补足
+    const deadline = Date.now() + 20_000;
+    const drafts: { title: string; direction: string; body: string; tags: string }[] = [];
     const seen = new Set<string>();
-    const drafts = parsed
-      .filter((d) => d && String(d.title || d.t || "").trim())
-      .map((d) => {
+    let lastRaw = "";
+
+    for (let attempt = 0; attempt < 3 && drafts.length < count; attempt++) {
+      const left = deadline - Date.now();
+      if (left < 4000) break;
+      const need = count - drafts.length;
+      let raw = "";
+      try {
+        raw = await chat(
+          [
+            { role: "system", content: "只输出 JSON 对象，不要解释。" },
+            { role: "user", content: buildPrompt(ranked.map((r) => r.p), need, direction, week, drafts.map((d) => d.title)) },
+          ],
+          { temperature: attempt === 0 ? 0.85 : 0.7, maxTokens: 520, timeoutMs: left }
+        );
+      } catch (err) {
+        lastRaw = (err as Error).message;
+        continue;
+      }
+      lastRaw = raw;
+
+      for (const d of parseDrafts(raw)) {
+        const title = String(d.title || d.t || "").trim().slice(0, 30);
+        if (!title || seen.has(title)) continue;
+        seen.add(title);
         const dir = String(d.direction || d.d || "").trim() || "情绪";
-        return {
-          title: String(d.title || d.t || "").trim().slice(0, 30),
+        drafts.push({
+          title,
           direction: dir,
           body: String(d.body || d.b || "").trim(),
           tags: String(d.tags || d.g || "").trim() || dir,
-        };
-      })
-      .filter((d) => {
-        if (seen.has(d.title)) return false;
-        seen.add(d.title);
-        return true;
-      })
-      .slice(0, count);
+        });
+        if (drafts.length >= count) break;
+      }
+    }
+
+    if (drafts.length === 0) {
+      return NextResponse.json({ error: "模型输出解析失败，重试一次通常就好", raw: lastRaw.slice(0, 500) }, { status: 502 });
+    }
 
     // 已经有同名选题就跳过，避免重复堆库
     const existing = await prisma.topic.findMany({ where: { type: "topic" }, select: { title: true } });
