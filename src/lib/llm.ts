@@ -24,11 +24,13 @@ function resolveEndpoint(): { url: string; key: string; model: string; label: st
   }
   const arkKey = process.env.ARK_API_KEY || "";
   if (arkKey) {
+    // 没单独配对话模型时，复用视觉那套模型（方舟的 doubao-seed / 视觉模型大多也支持纯文本对话）
+    const arkModel = process.env.ARK_CHAT_MODEL || process.env.ARK_MODEL || "doubao-pro-32k";
     return {
       url: `${ARK_BASE}/chat/completions`,
       key: arkKey,
-      model: process.env.ARK_CHAT_MODEL || "doubao-pro-32k",
-      label: `ark:${process.env.ARK_CHAT_MODEL || "doubao-pro-32k"}`,
+      model: arkModel,
+      label: `ark:${arkModel}`,
     };
   }
   return null;
