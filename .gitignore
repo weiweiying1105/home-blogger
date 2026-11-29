@@ -16,3 +16,10 @@ prisma/dev.db-journal
 # local tooling
 cloudflared.exe
 .claude/
+
+# 小红书采集器
+.xhs-profile/
+scripts/out/
+
+# macOS
+.DS_Store

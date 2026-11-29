@@ -49,6 +49,42 @@ export default function TopicsPage() {
   }
   useEffect(() => { load(); }, []);
 
+  // AI 选题：读最近一次采集快照 -> 调模型 -> 写入标题库
+  const [gen, setGen] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [snap, setSnap] = useState<{ count?: number; hits?: number; keyword?: string; createdAt?: string; empty?: boolean } | null>(null);
+
+  useEffect(() => {
+    fetch("/api/xhs/snapshot", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setSnap(d))
+      .catch(() => setSnap({ empty: true }));
+  }, []);
+
+  async function generate() {
+    setGen(true);
+    setMsg("");
+    try {
+      const r = await fetch("/api/topics/generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ count: 10 }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        setMsg(`失败：${data.error || r.status}`);
+      } else {
+        setMsg(`已生成 ${data.topics?.length ?? 0} 条 · 样本 ${data.sampleCount} 条（爆款 ${data.hitCount}）· 跳过重复 ${data.duplicated} · ${data.model}`);
+        setTab("topic");
+        await load();
+      }
+    } catch (e) {
+      setMsg(`失败：${(e as Error).message}`);
+    } finally {
+      setGen(false);
+    }
+  }
+
   async function cycleStatus(t: Topic) {
     const next = STATUS_FLOW[t.status].next;
     // 乐观更新，失败回滚
@@ -87,8 +123,27 @@ export default function TopicsPage() {
 
   return (
     <div>
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-xl font-semibold text-stone-900">选题 · 标题库</h1>
+      <div className="flex items-start justify-between gap-4 mb-6">
+        <div>
+          <h1 className="text-xl font-semibold text-stone-900">选题 · 标题库</h1>
+          <p className="text-xs text-stone-400 mt-1">
+            {snap === null
+              ? "读取采集状态…"
+              : snap.empty
+              ? "还没有采集记录，先跑一次 scripts/collect-xhs.mjs"
+              : `最近采集 ${new Date(snap.createdAt || "").toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${snap.count} 条 · 爆款 ${snap.hits}${snap.keyword ? ` · ${snap.keyword}` : ""}`}
+          </p>
+          {msg && <p className="text-xs text-stone-500 mt-1">{msg}</p>}
+        </div>
+        <button
+          onClick={generate}
+          disabled={gen}
+          className={`shrink-0 px-4 py-2 rounded-lg text-sm transition ${
+            gen ? "bg-stone-300 text-white cursor-wait" : "bg-stone-800 text-white hover:bg-stone-700"
+          }`}
+        >
+          {gen ? "生成中…" : "AI 生成 10 条"}
+        </button>
       </div>
 
       {/* 双 Tab */}
