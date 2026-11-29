@@ -35,15 +35,27 @@ function buildPrompt(posts: RawPost[], count: number, direction: string, week: s
     return `《${(p.title || "").slice(0, 18)}》粉${s.followers} 赞${s.likes}${s.hit ? " 爆" : ""}`;
   });
 
-  const avoidLine = avoid.length ? `；已经写过的不要重复：${avoid.slice(0, 10).join("、")}` : "";
+  const avoidLine = avoid.length ? `\n已经写过的不要再写：${avoid.slice(0, 10).join("、")}` : "";
 
-  return `小红书家居选题策划。博主：上海独居出租屋，低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程。${week}
+  return `小红书家居博主：上海独居出租屋，低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程。${week}
 最近一周同赛道小号爆款：
 ${rows.join("\n")}
 
-写 ${count} 条全新选题标题，物件和场景都要换，不许抄上面任何一条${avoidLine}。
-要求：18 字以内，必须有一个具体物件或具体的一天；像发朋友圈，不要教程体、不要"抄作业/灵感合集"、不要出现租金${direction ? `；倾向“${direction}”` : ""}。
-只输出 ${count} 行标题，每行一条，不带序号、不带引号、不解释。`;
+写 ${count} 条新选题标题，照下面句式填，每个句式最多 2 条，把 {} 换成具体物件：
+1 {物件}搬到{位置}了
+2 晚上十点只开{灯}
+3 {物件}上落了灰，擦了半天
+4 {房间}第{N}天：{动作}
+5 左滑帮我看{物件}该放哪
+物件：藤椅、木箱、毛毯、陶罐、竹篮、旧台灯、搪瓷盆、挂历、蒲团、布帘、旧床单、玻璃罐
+位置：窗边、床尾、阳台、门口、墙角
+灯：落地灯、小夜灯、台灯
+房间：出租屋、卧室、厨房、阳台
+N：3、7、15、30
+动作：换了块布、收了两箱书、擦了一面墙、挪了张桌子
+禁止出现：如何、怎样、分享、必备、大法、秘籍、攻略、满满、指南、技巧、推荐、教程、感${direction ? `\n本次倾向：${direction}` : ""}${avoidLine}
+标题只写发生的事，18 字以内，不加口号。
+只输出 ${count} 行标题，不带序号和解释。`;
 }
 
 /** 从模型输出里抠标题：去序号、去引号、去解释行 */
@@ -126,7 +138,7 @@ export async function POST(req: Request) {
             { role: "system", content: "只输出标题行，不要解释。" },
             { role: "user", content: buildPrompt(ranked.map((r) => r.p), need, direction, week, drafts.map((d) => d.title)) },
           ],
-          { temperature: attempt === 0 ? 0.9 : 0.75, maxTokens: 320, timeoutMs: left }
+          { temperature: attempt === 0 ? 0.75 : 0.6, maxTokens: 320, timeoutMs: left }
         );
       } catch (err) {
         lastRaw = (err as Error).message;
