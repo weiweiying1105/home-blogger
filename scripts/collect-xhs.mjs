@@ -26,8 +26,8 @@ import path from "node:path";
 import { chromium } from "playwright";
 
 const DRY = process.argv.includes("--dry");
-const KEYWORDS = (process.env.XHS_KEYWORDS || "家居,独居生活,出租屋改造").split(",").map((s) => s.trim()).filter(Boolean);
-const MAX_PER_KW = Number(process.env.XHS_MAX_PER_KEYWORD || 20);
+const KEYWORDS = (process.env.XHS_KEYWORDS || "出租屋改造,出租屋布置,独居女生的房间,小户型改造,租房布置").split(",").map((s) => s.trim()).filter(Boolean);
+const MAX_PER_KW = Number(process.env.XHS_MAX_PER_KEYWORD || 30);
 const PROFILE_DIR = path.resolve(".xhs-profile");
 const OUT_DIR = path.resolve("scripts/out");
 
@@ -85,7 +85,7 @@ async function applyFilter(page) {
 async function grabCards(page, keyword) {
   const cards = await page.evaluate(() => {
     const nodes = [...document.querySelectorAll("section.note-item, .note-item")];
-    return nodes.slice(0, 40).map((n) => {
+    return nodes.slice(0, 60).map((n) => {
       const title =
         n.querySelector(".title span, .title")?.textContent?.trim() ||
         n.querySelector("img")?.getAttribute("alt")?.trim() ||
@@ -98,8 +98,9 @@ async function grabCards(page, keyword) {
     });
   });
 
+  const HOME = /家|屋|房|间|室|床|桌|灯|柜|沙|柜|收纳|租|装修|软装|独居|改造|布置|墙|窗|阳台/;
   return cards
-    .filter((c) => c.title)
+    .filter((c) => c.title && HOME.test(c.title))
     .slice(0, MAX_PER_KW)
     .map((c) => ({
       title: c.title,
@@ -110,9 +111,9 @@ async function grabCards(page, keyword) {
     }));
 }
 
-/** 进作者主页读粉丝数（慢，只对赞数高的几条做） */
+/** 进作者主页读粉丝数（慢，限制读多少个作者） */
 async function fillFollowers(page, posts) {
-  const authors = [...new Set(posts.map((p) => p.authorHref).filter(Boolean))].slice(0, 12);
+  const authors = [...new Set(posts.map((p) => p.authorHref).filter(Boolean))].slice(0, 40);
   const map = {};
   for (const href of authors) {
     try {
@@ -134,8 +135,9 @@ async function fillFollowers(page, posts) {
 }
 
 function isHit(p) {
-  if (!(p.followers > 0 && p.followers < 5000)) return false;
-  return p.likes >= 100 || p.likes / Math.max(p.followers, 100) >= 0.08;
+  // 粉丝太少（<200）的号赞数没参考价值，直接不算小号样本
+  if (!(p.followers >= 200 && p.followers < 5000)) return false;
+  return p.likes >= 100 || p.likes / p.followers >= 0.15;
 }
 
 async function main() {
@@ -170,7 +172,7 @@ async function main() {
     const f = await applyFilter(page);
     console.log(`  筛选：${f || "（没点到，可能按钮文案变了）"}`);
 
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
       await page.evaluate(() => window.scrollBy(0, 700));
       await sleep(rand(600, 1200));
     }
@@ -179,9 +181,12 @@ async function main() {
     all.push(...cards);
   }
 
-  // 按赞数排序，只给前排的读粉丝
-  const top = [...all].sort((a, b) => b.likes - a.likes).slice(0, 24);
-  console.log(`\n👤 读 ${top.length} 条笔记的作者粉丝数`);
+  // 同一个笔记会在多个关键词里重复出现，先按 url 去重
+  const all2 = [...new Map(all.map((p) => [p.url, p])).values()];
+
+  // 按赞数排序，只给前排的读粉丝（主播页访问量别太高，40 个封顶）
+  const top = [...all2].sort((a, b) => b.likes - a.likes);
+  console.log(`\n👤 读 ${Math.min(new Set(top.map((p) => p.authorHref).filter(Boolean)).size, 40)} 个作者的粉丝数`);
   const withFans = await fillFollowers(page, top);
 
   const merged = [...withFans, ...all.filter((p) => !withFans.some((w) => w.url === p.url))];

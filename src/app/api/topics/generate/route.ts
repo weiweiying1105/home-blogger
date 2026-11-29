@@ -31,13 +31,13 @@ type Draft = {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 爆款判定：只算 5000 粉以下，赞数或赞粉比突出 */
+/** 爆款判定：只算 200–5000 粉的小号，赞数或赞粉比突出 */
 function scorePost(p: RawPost) {
   const likes = Number(p.likes || 0);
   const followers = Number(p.followers || 0);
-  const ratio = followers > 0 ? likes / Math.max(followers, 100) : 0;
-  const small = followers > 0 && followers < 5000;
-  const hit = small && (likes >= 100 || ratio >= 0.08);
+  const ratio = followers > 0 ? likes / followers : 0;
+  const small = followers >= 200 && followers < 5000;
+  const hit = small && (likes >= 100 || ratio >= 0.15);
   return { likes, followers, ratio, small, hit };
 }
 
@@ -124,15 +124,15 @@ export async function POST(req: Request) {
 
     const week = `采集 ${new Date().toISOString().slice(0, 10)}，共 ${posts.length} 条，其中 5000 粉以下 ${ranked.filter((r) => r.s.small).length} 条、爆款 ${ranked.filter((r) => r.s.hit).length} 条。`;
 
-    // 小模型经常只写一两条就停，这里在 20s 预算内多轮补足
-    const deadline = Date.now() + 20_000;
+    // 小模型经常只写一两条就停，这里在 24s 预算内多轮补足
+    const deadline = Date.now() + 24_000;
     const drafts: { title: string; direction: string; body: string; tags: string }[] = [];
     const seen = new Set<string>();
     let lastRaw = "";
 
     for (let attempt = 0; attempt < 3 && drafts.length < count; attempt++) {
       const left = deadline - Date.now();
-      if (left < 4000) break;
+      if (left < 5000) break;
       const need = count - drafts.length;
       let raw = "";
       try {
@@ -141,7 +141,7 @@ export async function POST(req: Request) {
             { role: "system", content: "只输出 JSON 对象，不要解释。" },
             { role: "user", content: buildPrompt(ranked.map((r) => r.p), need, direction, week, drafts.map((d) => d.title)) },
           ],
-          { temperature: attempt === 0 ? 0.85 : 0.7, maxTokens: 520, timeoutMs: left }
+          { temperature: attempt === 0 ? 0.85 : 0.7, maxTokens: 480, timeoutMs: left }
         );
       } catch (err) {
         lastRaw = (err as Error).message;
@@ -164,8 +164,25 @@ export async function POST(req: Request) {
       }
     }
 
+    // 兜底：前面几轮都被超时打断时，用极短 prompt 抢最后 6 秒，能出三条就先存三条
     if (drafts.length === 0) {
-      return NextResponse.json({ error: "模型输出解析失败，重试一次通常就好", raw: lastRaw.slice(0, 500) }, { status: 502 });
+      try {
+        const raw = await chat(
+          [{ role: "user", content: `写 3 条小红书家居选题，标题<=16字，像"藤椅搬到窗边了"，只输出 3 行 JSON：{"t":"标题","d":"方向","b":"一句话"}` }],
+          { temperature: 0.8, maxTokens: 200, timeoutMs: 6000 }
+        );
+        for (const d of parseDrafts(raw)) {
+          const title = String(d.title || d.t || "").trim().slice(0, 30);
+          if (!title || seen.has(title)) continue;
+          seen.add(title);
+          const dir = String(d.direction || d.d || "").trim() || "情绪";
+          drafts.push({ title, direction: dir, body: String(d.body || d.b || "").trim(), tags: String(d.tags || d.g || "").trim() || dir });
+        }
+      } catch {}
+    }
+
+    if (drafts.length === 0) {
+      return NextResponse.json({ error: "这次没抢到模型输出，过一会儿再点一次", raw: lastRaw.slice(0, 300) }, { status: 502 });
     }
 
     // 已经有同名选题就跳过，避免重复堆库
