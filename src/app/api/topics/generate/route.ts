@@ -44,19 +44,37 @@ function scorePost(p: RawPost) {
 function buildPrompt(posts: RawPost[], count: number, direction: string, week: string) {
   const rows = posts.map((p) => {
     const s = scorePost(p);
-    return `《${(p.title || "").slice(0, 18)}》粉${s.followers} 赞${s.likes} 藏${p.collects || 0}${s.hit ? " 爆" : ""}`;
+    return `《${(p.title || "").slice(0, 18)}》粉${s.followers} 赞${s.likes}${s.hit ? " 爆" : ""}`;
   });
 
-  return `你在替一个小红书家居博主做选题。她：上海独居、出租屋、低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程，1900 粉。
-近一周同赛道小号（粉丝<5000）样本，${week}：
+  return `小红书家居博主：上海独居出租屋，低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程。${week}
+同赛道小号爆款样本：
 ${rows.join("\n")}
 
-出 ${count} 条新选题。只学结构（左滑求助、局部特写、日记体+天数、存图合集、旧物改造），物件和场景必须全新，不许照抄。
-标题≤18字，必须有一个具体的东西或具体的一天；禁教程体（"三步教你/保姆级"）、禁"抄作业/灵感合集"这类标题、禁任何租金金额；语气像发朋友圈。
-方向 d 只能取：求助互动、局部特写、日记体、全屋、旧物改造、四季节点、低成本、情绪${direction ? `；本次优先 ${direction}` : ""}。
-b 一句话写怎么拍/怎么写，≤22字。g 给 2 个标签。
-只输出 JSON 数组，不要解释：
-[{"t":"标题","d":"方向","b":"一句话","g":"标签,标签"}]`;
+照这些结构写 ${count} 条新选题，物件场景全换新，不许照抄样本，不要每条都是旧物改造。
+标题<=18字，带具体物件或具体的一天；禁教程体、禁"抄作业"、禁租金；语气像发朋友圈。
+d 只能取：求助互动、局部特写、日记体、全屋、旧物改造、四季节点、低成本、情绪${direction ? `；本次优先 ${direction}` : ""}。
+b 一句话拍法<=14字。
+输出 ${count} 行，每行一个 JSON 对象（下面只是格式）：
+{"t":"阳台旧台灯换了个罩","d":"局部特写","b":"只拍灯罩下的光"}
+写到第 ${count} 行才停，不要解释。`;
+}
+
+/** 模型可能给数组，也可能一行一条，两种都收 */
+function parseDrafts(raw: string): Draft[] {
+  const arr = extractJson<unknown>(raw);
+  if (Array.isArray(arr)) return arr as Draft[];
+
+  const out: Draft[] = [];
+  for (const line of raw.split("\n")) {
+    const m = line.match(/\{[\s\S]*\}/);
+    if (!m) continue;
+    try {
+      const o = JSON.parse(m[0]) as Draft;
+      if (o && (o.t || o.title)) out.push(o);
+    } catch {}
+  }
+  return out;
 }
 
 export async function POST(req: Request) {
@@ -88,35 +106,44 @@ export async function POST(req: Request) {
     const direction = String(body.direction || "").trim();
     const save = body.save !== false;
 
-    // 小号优先、爆款优先，取前 12 条喂给模型（条目越少 prompt 越短，CPU 推理才跑得进 30s）
+    // 小号优先、爆款优先，取前 8 条喂给模型（条目越少 prompt 越短，CPU 推理才跑得进 30s 网关）
     const ranked = posts
       .map((p) => ({ p, s: scorePost(p) }))
       .sort((a, b) => Number(b.s.hit) - Number(a.s.hit) || b.s.likes - a.s.likes)
-      .slice(0, 12);
+      .slice(0, 8);
 
-    const week = `采集 ${new Date().toISOString().slice(0, 10)}，共 ${posts.length} 条，其中 5000 粉以下 ${ranked.filter((r) => r.s.small).length} 条、爆款 ${ranked.filter((r) => r.s.hit).length} 条`;
+    const week = `采集 ${new Date().toISOString().slice(0, 10)}，共 ${posts.length} 条，其中 5000 粉以下 ${ranked.filter((r) => r.s.small).length} 条、爆款 ${ranked.filter((r) => r.s.hit).length} 条。`;
 
     const raw = await chat(
       [
-        { role: "system", content: "只输出合法 JSON 数组，不要解释。" },
+        { role: "system", content: "只输出 JSON 行，不要解释。" },
         { role: "user", content: buildPrompt(ranked.map((r) => r.p), count, direction, week) },
       ],
-      { temperature: 0.9, maxTokens: 800 }
+      { temperature: 0.85, maxTokens: 520 }
     );
 
-    const parsed = extractJson<Draft[]>(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) {
+    const parsed = parseDrafts(raw);
+    if (parsed.length === 0) {
       return NextResponse.json({ error: "模型输出解析失败，重试一次通常就好", raw: raw.slice(0, 500) }, { status: 502 });
     }
 
+    const seen = new Set<string>();
     const drafts = parsed
       .filter((d) => d && String(d.title || d.t || "").trim())
-      .map((d) => ({
-        title: String(d.title || d.t || "").trim().slice(0, 30),
-        direction: String(d.direction || d.d || "").trim() || "AI",
-        body: String(d.body || d.b || "").trim(),
-        tags: String(d.tags || d.g || "").trim(),
-      }))
+      .map((d) => {
+        const dir = String(d.direction || d.d || "").trim() || "情绪";
+        return {
+          title: String(d.title || d.t || "").trim().slice(0, 30),
+          direction: dir,
+          body: String(d.body || d.b || "").trim(),
+          tags: String(d.tags || d.g || "").trim() || dir,
+        };
+      })
+      .filter((d) => {
+        if (seen.has(d.title)) return false;
+        seen.add(d.title);
+        return true;
+      })
       .slice(0, count);
 
     // 已经有同名选题就跳过，避免重复堆库
