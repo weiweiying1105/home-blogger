@@ -17,18 +17,6 @@ type RawPost = {
   publishedAt?: string;
 };
 
-type Draft = {
-  title?: string;
-  direction?: string;
-  body?: string;
-  tags?: string;
-  // 模型为了省 token 会输出短字段名，这里一并兼容
-  t?: string;
-  d?: string;
-  b?: string;
-  g?: string;
-};
-
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** 爆款判定：只算 200–5000 粉的小号，赞数或赞粉比突出 */
@@ -47,44 +35,41 @@ function buildPrompt(posts: RawPost[], count: number, direction: string, week: s
     return `《${(p.title || "").slice(0, 18)}》粉${s.followers} 赞${s.likes}${s.hit ? " 爆" : ""}`;
   });
 
-  const avoidLine = avoid.length ? `\n下面这些已经写过了，不要再写：${avoid.slice(0, 10).join("、")}` : "";
+  const avoidLine = avoid.length ? `；已经写过的不要重复：${avoid.slice(0, 10).join("、")}` : "";
 
-  return `小红书家居博主：上海独居出租屋，低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程。${week}
-同赛道小号爆款样本：
+  return `小红书家居选题策划。博主：上海独居出租屋，低饱和古早韩味，布艺/旧物/捡来的家具，生活流不写教程。${week}
+最近一周同赛道小号爆款：
 ${rows.join("\n")}
 
-照这些结构写 ${count} 条新选题，物件场景全换新，不许照抄样本，不要每条都是旧物改造。${avoidLine}
-标题<=18字，带具体物件或具体的一天；禁教程体、禁"抄作业"、禁租金；语气像发朋友圈。
-d 只能取：求助互动、局部特写、日记体、全屋、旧物改造、四季节点、低成本、情绪${direction ? `；本次优先 ${direction}` : ""}。
-b 一句话拍法<=14字。
-输出 ${count} 个 JSON 对象，写完 ${count} 个才停，不要解释。格式：
-{"t":"阳台旧台灯换了个罩","d":"局部特写","b":"只拍灯罩下的光"}`;
+写 ${count} 条全新选题标题，物件和场景都要换，不许抄上面任何一条${avoidLine}。
+要求：18 字以内，必须有一个具体物件或具体的一天；像发朋友圈，不要教程体、不要"抄作业/灵感合集"、不要出现租金${direction ? `；倾向“${direction}”` : ""}。
+只输出 ${count} 行标题，每行一条，不带序号、不带引号、不解释。`;
 }
 
-/** 小模型常留尾逗号，先清掉再解析 */
-function safeJson<T>(text: string): T | null {
-  const cleaned = text.replace(/,\s*([}\]])/g, "$1");
-  try {
-    return JSON.parse(cleaned) as T;
-  } catch {
-    return null;
-  }
+/** 从模型输出里抠标题：去序号、去引号、去解释行 */
+function parseTitles(raw: string, count: number): string[] {
+  const lines = raw
+    .replace(/```/g, "")
+    .split("\n")
+    .map((l) => l.trim())
+    .map((l) => l.replace(/^[\d]+[.、)）]\s*/, "").replace(/^["“]/, "").replace(/["”]$/, "").trim())
+    .filter((l) => l.length >= 4 && l.length <= 26)
+    .filter((l) => !l.includes("|"))
+    .filter((l) => !/^(标题|方向|拍法|以下是|要求)/.test(l));
+
+  return [...new Set(lines)].slice(0, count);
 }
 
-/** 模型可能给数组，也可能一行一条，两种都收 */
-function parseDrafts(raw: string): Draft[] {
-  const cleaned = raw.replace(/```json|```/gi, "");
-  const arr = safeJson<unknown>(cleaned.match(/\[[\s\S]*\]/)?.[0] ?? "");
-  if (Array.isArray(arr)) return arr as Draft[];
-
-  const out: Draft[] = [];
-  // 有些模型会一条对象跨多行打印，这里按 {} 块抓，不按行切
-  const blocks = cleaned.match(/\{[^{}]*\}/g) ?? [];
-  for (const b of blocks) {
-    const o = safeJson<Draft>(b);
-    if (o && (o.t || o.title)) out.push(o);
-  }
-  return out;
+/** 小号标题没写方向，按词面推一个，只用于列表展示 */
+function guessDirection(title: string): string {
+  if (/求助|帮我|怎么办|选哪|吗|？|\?/.test(title)) return "求助互动";
+  if (/第\s*\d+\s*天|日记|一周|月底/.test(title)) return "日记体";
+  if (/全屋|整屋|㎡|平米|一居|单间/.test(title)) return "全屋";
+  if (/旧|捡|二手|翻新|改|修/.test(title)) return "旧物改造";
+  if (/冬|春|夏|秋|圣诞|下雪|季节|入冬/.test(title)) return "四季节点";
+  if (/块|元|省钱|便宜|低成本|不花钱/.test(title)) return "低成本";
+  if (/角|墙|窗|桌|灯|柜|床|台|沙发|局部|特写/.test(title)) return "局部特写";
+  return "情绪";
 }
 
 export async function POST(req: Request) {
@@ -138,10 +123,10 @@ export async function POST(req: Request) {
       try {
         raw = await chat(
           [
-            { role: "system", content: "只输出 JSON 对象，不要解释。" },
+            { role: "system", content: "只输出标题行，不要解释。" },
             { role: "user", content: buildPrompt(ranked.map((r) => r.p), need, direction, week, drafts.map((d) => d.title)) },
           ],
-          { temperature: attempt === 0 ? 0.85 : 0.7, maxTokens: 480, timeoutMs: left }
+          { temperature: attempt === 0 ? 0.9 : 0.75, maxTokens: 320, timeoutMs: left }
         );
       } catch (err) {
         lastRaw = (err as Error).message;
@@ -149,17 +134,11 @@ export async function POST(req: Request) {
       }
       lastRaw = raw;
 
-      for (const d of parseDrafts(raw)) {
-        const title = String(d.title || d.t || "").trim().slice(0, 30);
-        if (!title || seen.has(title)) continue;
+      for (const title of parseTitles(raw, need)) {
+        if (seen.has(title)) continue;
         seen.add(title);
-        const dir = String(d.direction || d.d || "").trim() || "情绪";
-        drafts.push({
-          title,
-          direction: dir,
-          body: String(d.body || d.b || "").trim(),
-          tags: String(d.tags || d.g || "").trim() || dir,
-        });
+        const dir = guessDirection(title);
+        drafts.push({ title, direction: dir, body: "", tags: dir });
         if (drafts.length >= count) break;
       }
     }
@@ -168,15 +147,14 @@ export async function POST(req: Request) {
     if (drafts.length === 0) {
       try {
         const raw = await chat(
-          [{ role: "user", content: `写 3 条小红书家居选题，标题<=16字，像"藤椅搬到窗边了"，只输出 3 行 JSON：{"t":"标题","d":"方向","b":"一句话"}` }],
-          { temperature: 0.8, maxTokens: 200, timeoutMs: 6000 }
+          [{ role: "user", content: "写 3 条小红书家居选题标题，18 字以内，要具体物件，只输出 3 行，不要序号和解释" }],
+          { temperature: 0.8, maxTokens: 160, timeoutMs: 6000 }
         );
-        for (const d of parseDrafts(raw)) {
-          const title = String(d.title || d.t || "").trim().slice(0, 30);
-          if (!title || seen.has(title)) continue;
+        for (const title of parseTitles(raw, 3)) {
+          if (seen.has(title)) continue;
           seen.add(title);
-          const dir = String(d.direction || d.d || "").trim() || "情绪";
-          drafts.push({ title, direction: dir, body: String(d.body || d.b || "").trim(), tags: String(d.tags || d.g || "").trim() || dir });
+          const dir = guessDirection(title);
+          drafts.push({ title, direction: dir, body: "", tags: dir });
         }
       } catch {}
     }
