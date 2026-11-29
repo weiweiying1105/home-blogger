@@ -64,7 +64,7 @@ function parseTitles(raw: string, count: number): string[] {
     .replace(/```/g, "")
     .split("\n")
     .map((l) => l.trim())
-    .map((l) => l.replace(/^[\d]+[.、)）]\s*/, "").replace(/^["“]/, "").replace(/["”]$/, "").trim())
+    .map((l) => l.replace(/^[\d]+[.、)）]?\s+/, "").replace(/^["“]/, "").replace(/["”]$/, "").trim())
     .filter((l) => l.length >= 4 && l.length <= 26)
     .filter((l) => !l.includes("|"))
     .filter((l) => !/^(标题|方向|拍法|以下是|要求)/.test(l));
